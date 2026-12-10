@@ -1,0 +1,370 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Creeaza proiectul
+        run: |
+          mkdir -p app/src/main/java/com/glass/store app/src/main/res/xml app/src/main/assets
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "GlassStore"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          echo "android.useAndroidX=true" > gradle.properties
+          cat > app/build.gradle.kts <<'EOF'
+          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android {
+              namespace = "com.glass.store"
+              compileSdk = 34
+              defaultConfig { applicationId = "com.glass.store"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "1.0" }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+          }
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.compose.ui:ui")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+              <application android:label="Glass Store" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/>
+                  </provider>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/file_paths.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="apks" path="apks/" />
+          </paths>
+          EOF
+          cat > app/src/main/assets/catalog.json <<'EOF'
+          [
+            {
+              "name": "Exemplu Joc 1",
+              "sub": "Inlocuieste cu un joc real",
+              "emoji": "🎮",
+              "pkg": "com.example.joc1",
+              "url": "https://EXEMPLU.com/joc1.apk",
+              "c1": "#FF9A5A",
+              "c2": "#FF3D77"
+            },
+            {
+              "name": "Exemplu Joc 2",
+              "sub": "Link direct catre .apk",
+              "emoji": "🧩",
+              "pkg": "com.example.joc2",
+              "url": "https://EXEMPLU.com/joc2.apk",
+              "c1": "#7F5AF0",
+              "c2": "#2CB1FF"
+            }
+          ]
+          EOF
+          [ -f catalog.json ] && cp catalog.json app/src/main/assets/catalog.json || true
+          cat > app/src/main/java/com/glass/store/MainActivity.kt <<'EOF'
+          package com.glass.store
+
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.draw.shadow
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.vector.ImageVector
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.core.content.FileProvider
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import org.json.JSONArray
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.time.LocalDate
+          import java.time.format.DateTimeFormatter
+          import java.util.Locale
+
+          // Link RAW catre catalog.json din repo, daca vrei sa actualizezi fara recompilare
+          const val CATALOG_URL = ""
+
+          data class AppItem(val name: String, val sub: String, val emoji: String, val pkg: String, val url: String, val c1: Color, val c2: Color)
+
+          var refreshTick by mutableIntStateOf(0)
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enableEdgeToEdge()
+                  setContent { MaterialTheme { Store() } }
+              }
+              override fun onResume() { super.onResume(); refreshTick++ }
+          }
+
+          fun parseCatalog(json: String): List<AppItem> {
+              val arr = JSONArray(json)
+              return (0 until arr.length()).map {
+                  val o = arr.getJSONObject(it)
+                  AppItem(
+                      o.getString("name"), o.optString("sub"), o.optString("emoji", "🎮"),
+                      o.getString("pkg"), o.getString("url"),
+                      Color(android.graphics.Color.parseColor(o.optString("c1", "#0A84FF"))),
+                      Color(android.graphics.Color.parseColor(o.optString("c2", "#5E5CE6")))
+                  )
+              }
+          }
+
+          fun loadCatalog(ctx: Context): List<AppItem> {
+              if (CATALOG_URL.isNotBlank()) {
+                  try {
+                      val c = URL(CATALOG_URL).openConnection() as HttpURLConnection
+                      c.connectTimeout = 10000; c.readTimeout = 10000
+                      return parseCatalog(c.inputStream.bufferedReader().readText())
+                  } catch (_: Exception) { }
+              }
+              return parseCatalog(ctx.assets.open("catalog.json").bufferedReader().readText())
+          }
+
+          fun isInstalled(ctx: Context, pkg: String) =
+              try { ctx.packageManager.getPackageInfo(pkg, 0); true } catch (_: Exception) { false }
+
+          fun downloadApk(ctx: Context, a: AppItem, onProgress: (Float) -> Unit): File {
+              val c = URL(a.url).openConnection() as HttpURLConnection
+              c.instanceFollowRedirects = true; c.connectTimeout = 15000; c.readTimeout = 30000
+              val total = c.contentLengthLong
+              val dir = File(ctx.cacheDir, "apks").apply { mkdirs() }
+              val f = File(dir, "${a.pkg}.apk")
+              c.inputStream.use { input ->
+                  f.outputStream().use { out ->
+                      val buf = ByteArray(32 * 1024); var read = 0L
+                      while (true) {
+                          val n = input.read(buf); if (n < 0) break
+                          out.write(buf, 0, n); read += n
+                          if (total > 0) onProgress(read.toFloat() / total)
+                      }
+                  }
+              }
+              return f
+          }
+
+          fun installApk(ctx: Context, f: File) {
+              val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+              ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                  setDataAndType(uri, "application/vnd.android.package-archive")
+                  addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+              })
+          }
+
+          @Composable
+          fun Store() {
+              val ctx = LocalContext.current
+              val scope = rememberCoroutineScope()
+              var tab by remember { mutableStateOf(0) }
+              var query by remember { mutableStateOf("") }
+              var catalog by remember { mutableStateOf(listOf<AppItem>()) }
+              val progress = remember { mutableStateMapOf<String, Float>() }
+
+              LaunchedEffect(Unit) {
+                  catalog = withContext(Dispatchers.IO) {
+                      try { loadCatalog(ctx) } catch (e: Exception) { emptyList() }
+                  }
+              }
+
+              fun act(a: AppItem) {
+                  if (isInstalled(ctx, a.pkg)) {
+                      ctx.packageManager.getLaunchIntentForPackage(a.pkg)?.let { ctx.startActivity(it) }
+                      return
+                  }
+                  if (progress.containsKey(a.pkg)) return
+                  if (!ctx.packageManager.canRequestPackageInstalls()) {
+                      Toast.makeText(ctx, "Permite instalarea din Glass Store, apoi apasa din nou", Toast.LENGTH_LONG).show()
+                      ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
+                      return
+                  }
+                  scope.launch {
+                      progress[a.pkg] = 0f
+                      try {
+                          val f = withContext(Dispatchers.IO) { downloadApk(ctx, a) { progress[a.pkg] = it } }
+                          progress.remove(a.pkg)
+                          installApk(ctx, f)
+                      } catch (e: Exception) {
+                          progress.remove(a.pkg)
+                          Toast.makeText(ctx, "Descarcare esuata: ${e.message}", Toast.LENGTH_LONG).show()
+                      }
+                  }
+              }
+
+              fun label(a: AppItem): String {
+                  refreshTick
+                  return when {
+                      isInstalled(ctx, a.pkg) -> "DESCHIDE"
+                      progress.containsKey(a.pkg) -> "${((progress[a.pkg] ?: 0f) * 100).toInt()}%"
+                      else -> "OBTINE"
+                  }
+              }
+
+              val shown = if (tab == 3 && query.isNotBlank()) catalog.filter { it.name.contains(query, true) } else catalog
+              val date = LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMM", Locale("ro"))).uppercase()
+
+              Box(Modifier.fillMaxSize().background(Color(0xFFF2F2F7))) {
+                  LazyColumn(
+                      contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 64.dp, bottom = 130.dp),
+                      verticalArrangement = Arrangement.spacedBy(16.dp)
+                  ) {
+                      item {
+                          Text(date, color = Color.Gray, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                          Text(listOf("Azi", "Jocuri", "Aplicatii", "Cautare")[tab], fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                      }
+                      if (tab == 3) item {
+                          OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                              placeholder = { Text("Jocuri, aplicatii") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                      }
+                      if (tab == 0) items(shown.take(3)) { FeatureCard(it, label(it)) { act(it) } }
+                      item { Text(if (tab == 0) "Top jocuri" else "Toate", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                      if (shown.isEmpty()) item { Text("Catalogul e gol sau nu s-a putut incarca.", color = Color.Gray) }
+                      items(shown) { AppRow(it, label(it)) { act(it) } }
+                  }
+                  GlassBar(tab, { tab = it }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp))
+              }
+          }
+
+          @Composable
+          fun FeatureCard(a: AppItem, label: String, onClick: () -> Unit) {
+              Box(
+                  Modifier.fillMaxWidth().height(380.dp).shadow(14.dp, RoundedCornerShape(26.dp))
+                      .clip(RoundedCornerShape(26.dp)).background(Brush.linearGradient(listOf(a.c1, a.c2)))
+              ) {
+                  Text(a.emoji, fontSize = 120.sp, modifier = Modifier.align(Alignment.Center))
+                  Text("JOCUL ZILEI", color = Color.White.copy(.85f), fontSize = 12.sp,
+                      fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp))
+                  Row(
+                      Modifier.align(Alignment.BottomCenter).padding(10.dp).fillMaxWidth()
+                          .clip(RoundedCornerShape(18.dp)).background(Color.White.copy(.22f))
+                          .border(1.dp, Color.White.copy(.4f), RoundedCornerShape(18.dp)).padding(12.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Column(Modifier.weight(1f)) {
+                          Text(a.name, color = Color.White, fontWeight = FontWeight.Bold)
+                          Text(a.sub, color = Color.White.copy(.85f), fontSize = 13.sp)
+                      }
+                      GetButton(label, glass = true, onClick = onClick)
+                  }
+              }
+          }
+
+          @Composable
+          fun AppRow(a: AppItem, label: String, onClick: () -> Unit) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                  Box(
+                      Modifier.size(64.dp).clip(RoundedCornerShape(15.dp)).background(Brush.linearGradient(listOf(a.c1, a.c2))),
+                      contentAlignment = Alignment.Center
+                  ) { Text(a.emoji, fontSize = 30.sp) }
+                  Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                      Text(a.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                      Text(a.sub, color = Color.Gray, fontSize = 13.sp)
+                  }
+                  GetButton(label, onClick = onClick)
+              }
+          }
+
+          @Composable
+          fun GetButton(label: String, glass: Boolean = false, onClick: () -> Unit) {
+              Box(
+                  Modifier.clip(CircleShape)
+                      .background(if (glass) Color.White.copy(.3f) else Color(0xFFE9E9EF))
+                      .clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 7.dp)
+              ) { Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (glass) Color.White else Color(0xFF0A84FF)) }
+          }
+
+          @Composable
+          fun GlassBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+              val shape = RoundedCornerShape(34.dp)
+              val items = listOf<Pair<String, ImageVector>>(
+                  "Azi" to Icons.Filled.Today, "Jocuri" to Icons.Filled.SportsEsports,
+                  "Aplicatii" to Icons.Filled.Apps, "Cautare" to Icons.Filled.Search
+              )
+              Row(
+                  modifier.shadow(20.dp, shape, spotColor = Color(0x55000000))
+                      .clip(shape)
+                      .background(Brush.verticalGradient(listOf(Color.White.copy(.82f), Color.White.copy(.55f))))
+                      .border(1.dp, Brush.verticalGradient(listOf(Color.White, Color.White.copy(.25f))), shape)
+                      .padding(8.dp)
+              ) {
+                  items.forEachIndexed { i, (label, icon) ->
+                      val on = i == selected
+                      Column(
+                          Modifier.clip(RoundedCornerShape(26.dp))
+                              .background(if (on) Color.Black.copy(.07f) else Color.Transparent)
+                              .clickable { onSelect(i) }.padding(horizontal = 16.dp, vertical = 8.dp),
+                          horizontalAlignment = Alignment.CenterHorizontally
+                      ) {
+                          Icon(icon, label, tint = if (on) Color(0xFF0A84FF) else Color(0xFF6E6E73))
+                          Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                              color = if (on) Color(0xFF0A84FF) else Color(0xFF6E6E73))
+                      }
+                  }
+              }
+          }
+          EOF
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.7 }
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassStore-apk
+          path: app/build/outputs/apk/debug/*.apk
